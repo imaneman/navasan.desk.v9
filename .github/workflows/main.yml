@@ -1,0 +1,87 @@
+name: Build Windows Installer Setup.exe - Navasanyar v9.1
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build-windows-setup:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Locate Windows Desktop package
+        id: locate
+        shell: pwsh
+        run: |
+          $zip = Get-ChildItem -Path . -Recurse -Filter "*.zip" | Select-Object -First 1
+          if (-not $zip) {
+            Write-Error "No ZIP package found in repository."
+            exit 1
+          }
+          $extractDir = Join-Path $env:RUNNER_TEMP "nv_pkg_extract"
+          Remove-Item -Recurse -Force $extractDir -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Path $extractDir | Out-Null
+          Expand-Archive -Path $zip.FullName -DestinationPath $extractDir -Force
+          $issFile = Get-ChildItem -Path $extractDir -Recurse -Filter "installer.iss" | Select-Object -First 1
+          if (-not $issFile) {
+            Write-Error "installer.iss not found inside extracted ZIP."
+            exit 1
+          }
+          $pkgRoot = Split-Path -Parent $issFile.FullName
+          $appSrc = Join-Path $pkgRoot "src"
+          "pkg_root=$pkgRoot" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "app_src=$appSrc" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install PyInstaller and pywebview
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          pip install pyinstaller pywebview
+
+      - name: Build standalone EXE with PyInstaller
+        shell: pwsh
+        run: |
+          $pkgRoot = "${{ steps.locate.outputs.pkg_root }}"
+          $appSrc = "${{ steps.locate.outputs.app_src }}"
+          $distDir = Join-Path $pkgRoot "dist"
+          $workDir = Join-Path $pkgRoot "build_pyi"
+          Push-Location $appSrc
+          pyinstaller --noconfirm --clean --onedir --windowed --name "Navasanyar" `
+            --distpath $distDir `
+            --workpath $workDir `
+            --add-data "ui;ui" `
+            --add-data "core;core" `
+            NavasanyarApp.py
+          Pop-Location
+
+      - name: Install Inno Setup and compile Navasanyar_v9.1_Setup.exe
+        shell: pwsh
+        run: |
+          $pkgRoot = "${{ steps.locate.outputs.pkg_root }}"
+          choco install innosetup -y --no-progress | Out-Null
+          $iscc = "$env:ProgramFiles(x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            $iscc = Get-Command iscc.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source
+          }
+          if (-not $iscc) {
+            Write-Error "Inno Setup compiler (ISCC.exe) not found."
+            exit 1
+          }
+          Push-Location $pkgRoot
+          & $iscc ".\installer.iss"
+          Pop-Location
+
+      - name: Upload Navasanyar_v9.1_Setup.exe Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Navasanyar-v9.1-Windows-Setup-Installer
+          path: "${{ steps.locate.outputs.pkg_root }}/dist_installer/Navasanyar_v9.1_Setup.exe"
+          retention-days: 30
